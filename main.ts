@@ -1,70 +1,87 @@
-// Entry writer for the make.fun "Funniest Robot Vacuum Dating Bio" bounty.
-// Reads the one-line entry shipped beside this file, checks it against
-// the competition gate, and copies it byte-for-byte into the output dir.
+// Robot-vacuum dating-bio entry for make.fun.
+// Loads the one-line bio shipped in entry.txt, verifies it against the
+// bounty gate, and copies it verbatim to the grader's output directory.
 //
-// Gate (from the kit rules): /output/entry.txt must be UTF-8 text of
-// 1 to 160 characters, not only whitespace, and a single line.
+// Gate (kit rules): /output/entry.txt holds UTF-8 text, a single line,
+// 1-160 characters, and more than just whitespace.
 
-import { readFileSync, writeFileSync, mkdirSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const MAX_CHARS = 160;
+const MAX_ENTRY_CHARS = 160;
+const MIN_ENTRY_CHARS = 1;
 
-// The entry lives next to this script, so the program works no matter
-// which directory it is launched from.
-const here = dirname(fileURLToPath(import.meta.url));
-const sourcePath = join(here, "entry.txt");
+const scriptDir = dirname(fileURLToPath(import.meta.url));
+const entryPath = join(scriptDir, "entry.txt");
+const outputDir = process.env.MAKEFUN_OUTPUT_DIR ?? "/output";
+const outputPath = join(outputDir, "entry.txt");
 
-// The grader sets MAKEFUN_OUTPUT_DIR; fall back to /output.
-const outDir = process.env.MAKEFUN_OUTPUT_DIR ?? "/output";
-const outPath = join(outDir, "entry.txt");
-
-function fail(message) {
-  console.error(`error: ${message}`);
+function die(reason) {
+  console.error(`error: ${reason}`);
   process.exit(1);
 }
 
-// 1. Load the shipped entry as raw bytes, so nothing is re-encoded.
-let raw;
-try {
-  raw = readFileSync(sourcePath);
-} catch (err) {
-  fail(`cannot read ${sourcePath}: ${err.code ?? err.message}`);
+function loadEntryBytes() {
+  try {
+    return readFileSync(entryPath);
+  } catch (error) {
+    die(`cannot read ${entryPath}: ${error.code ?? error.message}`);
+  }
 }
 
-// 2. Decode as UTF-8 and check the gate. Invalid UTF-8 would be silently
-//    replaced by the decoder, so re-encode and compare to catch it: the
-//    gate requires real UTF-8 text, not a lossy approximation.
-const text = raw.toString("utf8");
-if (!Buffer.from(text, "utf8").equals(raw)) {
-  fail("entry.txt is not valid UTF-8");
+function decodeEntry(bytes) {
+  // Decode, then re-encode and compare: a decoder silently swaps
+  // invalid bytes for U+FFFD, and the gate wants genuine UTF-8.
+  const decoded = bytes.toString("utf8");
+  if (!Buffer.from(decoded, "utf8").equals(bytes)) {
+    die("entry.txt is not valid UTF-8");
+  }
+  if (decoded.charCodeAt(0) === 0xfeff) {
+    die("entry.txt starts with a byte-order mark");
+  }
+  return decoded;
 }
 
-// A trailing line ending is part of the file on disk but not part of the
-// line itself, so it is set aside for the checks below and kept in the
-// bytes we write out.
-const line = text.replace(/\r?\n$/, "");
-const chars = [...line];
+function checkGate(fullText) {
+  // The file may end with one line break; that break is not part of
+  // the bio itself, so strip it before measuring, but keep the
+  // original bytes for the copy we write out.
+  const singleLine = fullText.replace(/\r?\n$/, "");
+  const length = [...singleLine].length;
 
-if (chars.length < 1 || chars.length > MAX_CHARS) {
-  fail(`entry is ${chars.length} characters, must be 1 to ${MAX_CHARS}`);
-}
-if (line.trim().length === 0) {
-  fail("entry is only whitespace");
-}
-if (line.includes("\n") || line.includes("\r")) {
-  fail("entry must be a single line");
-}
-
-// 3. Write the entry out, creating the output directory if needed.
-mkdirSync(outDir, { recursive: true });
-writeFileSync(outPath, raw);
-
-// 4. Read the output back and confirm it matches byte for byte.
-const written = readFileSync(outPath);
-if (!written.equals(raw)) {
-  fail("output file differs from entry.txt after writing");
+  const problems = [];
+  if (length < MIN_ENTRY_CHARS || length > MAX_ENTRY_CHARS) {
+    problems.push(
+      `entry is ${length} characters, must be ${MIN_ENTRY_CHARS} to ${MAX_ENTRY_CHARS}`,
+    );
+  }
+  if (singleLine.trim().length === 0) {
+    problems.push("entry is only whitespace");
+  }
+  if (singleLine.includes("\n") || singleLine.includes("\r")) {
+    problems.push("entry must be a single line");
+  }
+  if (problems.length > 0) {
+    die(problems.join("; "));
+  }
+  return { singleLine, length };
 }
 
-console.log(`wrote ${raw.length} bytes (${chars.length} characters) to ${outPath}`);
+const entryBytes = loadEntryBytes();
+const entryText = decodeEntry(entryBytes);
+const { singleLine, length } = checkGate(entryText);
+
+// Copy the original bytes out, creating the directory if needed.
+mkdirSync(outputDir, { recursive: true });
+writeFileSync(outputPath, entryBytes);
+
+// Confirm the copy matches the shipped file byte for byte.
+const copiedBack = readFileSync(outputPath);
+if (!copiedBack.equals(entryBytes)) {
+  die("output file differs from entry.txt after writing");
+}
+
+console.log(
+  `wrote ${entryBytes.length} bytes (${length} characters) to ${outputPath}`,
+);
